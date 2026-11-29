@@ -119,7 +119,10 @@ public struct BudgetEngine: Sendable {
     public func startOfFinancialMonth(_ month: MonthKey) -> Day {
         if let received = recordedSalaryDay(for: month) { return received }
         let expected = expectedPayday(opening: month)
-        if expected <= today && today < expectedPayday(opening: month.next) {
+        // Late only while this is the newest month: if a later salary is already recorded,
+        // this month simply started on its expected payday.
+        if expected <= today && today < expectedPayday(opening: month.next)
+            && recordedSalaryDay(for: month.next) == nil {
             return today.adding(days: 1)
         }
         return expected

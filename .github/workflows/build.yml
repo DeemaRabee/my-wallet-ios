@@ -1,0 +1,54 @@
+# Builds the app on a free GitHub macOS runner:
+#  1) a Simulator build (compile check),
+#  2) an UNSIGNED .ipa for the iPhone, to be signed and installed with SideStore / AltStore
+#     using a free Apple ID. Download it from the run's "Artifacts" section.
+name: Build app
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build for Simulator (compile check)
+        run: |
+          set -o pipefail
+          xcodebuild -project MyWallet.xcodeproj -scheme MyWallet \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/sim build | tail -40
+
+      - name: Build unsigned app for iPhone
+        run: |
+          set -o pipefail
+          xcodebuild -project MyWallet.xcodeproj -scheme MyWallet -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
+
+      - name: Package .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/device/Build/Products/Release-iphoneos/MyWallet.app Payload/
+          zip -qry MyWallet.ipa Payload
+
+      - name: Upload .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyWallet-ipa
+          path: MyWallet.ipa
+
+      - name: Upload generated Xcode project
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyWallet-xcodeproj
+          path: MyWallet.xcodeproj
