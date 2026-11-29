@@ -51,14 +51,12 @@ public struct WorkCalendar: Sendable {
 
     // MARK: Payday
 
-    /// Expected payday of a calendar month: the 29th or 30th. If neither is a working
+    /// Expected payday of a calendar month (the day chosen in onboarding). If it is not a working
     /// banking day (Friday, Saturday or a marked day off), it moves to the Thursday before
     /// or the Sunday after, but stays in the same month; if that Sunday is in the next
     /// month, only the Thursday before is used.
     public func expectedPayday(inCalendarMonth month: MonthKey) -> PaydayWindow {
-        let length = month.numberOfDays
-        var candidates = salary.expectedDays.filter { $0 <= length }.map { Day(month.year, month.month, $0) }
-        if candidates.isEmpty { candidates = [month.lastDay] }
+        let candidates = [Day(month.year, month.month, min(max(1, salary.expectedDay), month.numberOfDays))]
 
         let isBankingDay: (Day) -> Bool = { day in
             !day.isWeekend && self.work.overrides[day] != .dayOff

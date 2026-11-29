@@ -86,25 +86,50 @@ public struct MonthBudget: Hashable, Sendable {
 public struct BudgetEngine: Sendable {
     public let ledger: Ledger
     public let calendar: WorkCalendar
+    /// "Now" in Amman. Only used to detect a late salary (the month keeps going).
+    public let today: Day
 
-    public init(ledger: Ledger) {
+    public init(ledger: Ledger, today: Day = .today()) {
         self.ledger = ledger
+        self.today = today
         self.calendar = WorkCalendar(work: ledger.work, salary: ledger.salary)
     }
 
     // MARK: Financial months
 
-    /// The financial month M starts on the payday at the end of calendar month M−1
-    /// (or earlier, on the day a salary for M was actually received from the 25th on).
-    public func startOfFinancialMonth(_ month: MonthKey) -> Day {
-        let expected = calendar.expectedPayday(inCalendarMonth: month.previous).from
-        let received = ledger.transactions
+    /// The day the salary for financial month M was actually recorded, if it was.
+    public func recordedSalaryDay(for month: MonthKey) -> Day? {
+        ledger.transactions
             .filter { $0.isSalary && $0.kind == .income && !$0.isPendingConfirmation }
-            .filter { salaryMonth(of: $0) == month && $0.day.monthKey == month.previous }
+            .filter { salaryMonth(of: $0) == month }
             .map(\.day)
             .min()
-        if let received, received < expected { return received }
+    }
+
+    /// Expected payday that opens financial month M (in calendar month M−1).
+    public func expectedPayday(opening month: MonthKey) -> Day {
+        calendar.expectedPayday(inCalendarMonth: month.previous).to
+    }
+
+    /// Financial month M starts on payday, and payday belongs to the new month.
+    /// - Salary recorded → its real date.
+    /// - Not recorded and the expected payday has not come yet → the expected payday.
+    /// - Not recorded and the expected payday has passed (salary late) → the current month
+    ///   continues; the new month can start tomorrow at the earliest.
+    public func startOfFinancialMonth(_ month: MonthKey) -> Day {
+        if let received = recordedSalaryDay(for: month) { return received }
+        let expected = expectedPayday(opening: month)
+        if expected <= today && today < expectedPayday(opening: month.next) {
+            return today.adding(days: 1)
+        }
         return expected
+    }
+
+    /// True when the expected payday has come and no salary is recorded yet
+    /// (show the banner "الراتب ما انسجل لسا").
+    public var isSalaryLate: Bool {
+        let upcoming = financialMonth(of: today).next
+        return recordedSalaryDay(for: upcoming) == nil && expectedPayday(opening: upcoming) <= today
     }
 
     public func endOfFinancialMonth(_ month: MonthKey) -> Day {
@@ -113,8 +138,11 @@ public struct BudgetEngine: Sendable {
 
     /// Which financial month a calendar day belongs to.
     public func financialMonth(of day: Day) -> MonthKey {
-        let nextMonth = day.monthKey.next
-        return day >= startOfFinancialMonth(nextMonth) ? nextMonth : day.monthKey
+        let month = day.monthKey
+        if day >= startOfFinancialMonth(month.next) { return month.next }
+        // A late salary can keep the previous financial month going into this calendar month.
+        if day < startOfFinancialMonth(month) { return month.previous }
+        return month
     }
 
     private func salaryMonth(of transaction: Transaction) -> MonthKey {
@@ -206,14 +234,21 @@ public struct BudgetEngine: Sendable {
 
     // MARK: Goals & occasions
 
+    /// Starting amount + deposits + round-ups − withdrawals.
     public func saved(_ goal: Goal) -> Money {
-        goal.startingAmount + ledger.transactions.filter { tx in
-            guard !tx.isPendingConfirmation, tx.kind == .savingsTransfer, let link = tx.link else { return false }
+        var total = goal.startingAmount
+        for tx in ledger.transactions where !tx.isPendingConfirmation {
+            guard let link = tx.link else { continue }
             switch link {
-            case .goalDeposit(let id), .roundUp(let id, _): return id == goal.id
-            default: return false
+            case .goalDeposit(let id), .roundUp(let id, _):
+                if id == goal.id && tx.kind == .savingsTransfer { total += tx.amount }
+            case .goalWithdrawal(let id):
+                if id == goal.id && tx.kind == .savingsWithdrawal { total -= tx.amount }
+            default:
+                break
             }
-        }.map(\.amount).total
+        }
+        return total
     }
 
     /// Monthly amount needed to reach the goal by its deadline (nil without a deadline).
@@ -254,7 +289,9 @@ public struct BudgetEngine: Sendable {
 
         let income = txs.filter { $0.kind == .income }.map(\.amount).total
         let recorded = txs.filter { $0.kind == .expense }.map(\.amount).total
+        // Net money moved to savings this month (withdrawals come back to Available).
         let savings = txs.filter { $0.kind == .savingsTransfer }.map(\.amount).total
+            - txs.filter { $0.kind == .savingsWithdrawal }.map(\.amount).total
 
         // Transportation: workdays up to and including `asOf` are spent, the rest is reserved.
         let lastPassed = min(asOf, end)
@@ -305,13 +342,53 @@ public struct BudgetEngine: Sendable {
         // Start of day: the ledger WITHOUT today's expenses, savings and payments
         // (so paying a commitment today does not change today's allowance either),
         // and today's workday counts as not yet passed.
-        var startLedger = ledger
-        startLedger.transactions.removeAll { $0.day == day && $0.kind != .income }
-        let startOfDay = BudgetEngine(ledger: startLedger).summary(for: month, asOf: day.adding(days: -1))
+        let startOfDay = startOfDayEngine(day).summary(for: month, asOf: day.adding(days: -1))
         let left = daysLeft(from: day)
         let allowance = clampedAtZero(startOfDay.available) / Decimal(left)
         return TodayAllowance(day: day, allowance: allowance, daysLeft: left,
-                              spentToday: optionalSpending(on: day))
+                              spentToday: spentAgainstToday(on: day))
+    }
+
+    /// The ledger as it was at 00:00 of `day` (without that day's expenses, savings and payments).
+    private func startOfDayEngine(_ day: Day) -> BudgetEngine {
+        var startLedger = ledger
+        startLedger.transactions.removeAll { $0.day == day && $0.kind != .income }
+        return BudgetEngine(ledger: startLedger, today: today)
+    }
+
+    /// What counts against today's allowance (A4):
+    /// - anything that was RESERVED does not count (commitment, jam'iyya installment,
+    ///   the planned part of a debt payment; transport and occasions are never transactions);
+    /// - everything else counts, even if it is not optional (a debt payment above the plan,
+    ///   a contingency that happened, a transfer to someone);
+    /// - transfers to savings never count today (they reduce Available from tomorrow).
+    public func spentAgainstToday(on day: Day) -> Money {
+        let month = financialMonth(of: day)
+        let start = startOfDayEngine(day)
+        let expenses = ledger.transactions.filter { !$0.isPendingConfirmation && $0.day == day && $0.kind == .expense }
+        var total: Money = 0
+        var debtPaymentsToday: [UUID: Money] = [:]
+        for tx in expenses {
+            switch tx.link {
+            case .commitment(let id, let m)?:
+                let reserved = ledger.commitments.contains { $0.id == id && $0.isActive(in: m) }
+                    && !start.isCommitmentPaid(id, in: m)
+                if !reserved { total += tx.amount }
+            case .jamiyyaInstallment(let id, let m)?:
+                let reserved = ledger.jamiyyas.contains { $0.id == id && $0.isActive(in: m) }
+                    && !start.isJamiyyaInstallmentPaid(id, in: m)
+                if !reserved { total += tx.amount }
+            case .debtPayment(let debtID)?:
+                debtPaymentsToday[debtID, default: 0] += tx.amount
+            default:
+                total += tx.amount
+            }
+        }
+        for (debtID, paidToday) in debtPaymentsToday {
+            let planned = ledger.debts.first { $0.id == debtID }.map { start.plannedDue($0, in: month) } ?? 0
+            total += clampedAtZero(paidToday - planned)
+        }
+        return total
     }
 
     /// Rollover: what's left today stays in Available and rolls into tomorrow.

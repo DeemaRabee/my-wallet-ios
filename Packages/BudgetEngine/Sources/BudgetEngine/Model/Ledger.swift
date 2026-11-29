@@ -31,8 +31,10 @@ public enum TransactionKind: String, Codable, Sendable {
     case income
     case expense
     /// Money moved into a goal / occasion / round-up jar. NOT an expense,
-    /// but it is no longer available to spend.
+    /// not part of the budget, but it is no longer available to spend.
     case savingsTransfer
+    /// Money taken back out of a goal: it returns to Available.
+    case savingsWithdrawal
 }
 
 public enum Mood: String, Codable, Sendable, CaseIterable {
@@ -48,6 +50,7 @@ public enum TransactionLink: Codable, Hashable, Sendable {
     case debtPayment(debtID: UUID)
     case loanGiven(debtID: UUID)
     case goalDeposit(goalID: UUID)
+    case goalWithdrawal(goalID: UUID)
     case occasionDeposit(occasionID: UUID)
     case roundUp(goalID: UUID, sourceTransactionID: UUID)
     case contingency(id: UUID)
@@ -247,13 +250,14 @@ public struct WorkSettings: Codable, Hashable, Sendable {
 
 public struct SalarySettings: Codable, Hashable, Sendable {
     public var amount: Money
-    /// Expected pay days of the month (29 and 30).
-    public var expectedDays: [Int]
+    /// Expected payday of the month, chosen during onboarding (29 or 30).
+    /// Once a salary is actually recorded, its real date is used instead.
+    public var expectedDay: Int
     /// Salary received on this day of the month or later counts for the NEXT month.
     public var nextMonthFromDay: Int
 
-    public init(amount: Money = 360, expectedDays: [Int] = [29, 30], nextMonthFromDay: Int = 25) {
-        self.amount = amount; self.expectedDays = expectedDays; self.nextMonthFromDay = nextMonthFromDay
+    public init(amount: Money = 360, expectedDay: Int = 30, nextMonthFromDay: Int = 25) {
+        self.amount = amount; self.expectedDay = expectedDay; self.nextMonthFromDay = nextMonthFromDay
     }
 }
 
@@ -282,6 +286,8 @@ public struct Ledger: Codable, Hashable, Sendable {
     public var work = WorkSettings()
     public var salary = SalarySettings()
     public var budget = BudgetSettings()
+    /// First day the app was used. Days before it never count (e.g. in the no-spend streak).
+    public var installedOn: Day?
 
     public init() {}
 }

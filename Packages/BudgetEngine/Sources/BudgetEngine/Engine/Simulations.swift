@@ -46,7 +46,7 @@ extension BudgetEngine {
                 }
             }
         }
-        let simulated = BudgetEngine(ledger: copy)
+        let simulated = BudgetEngine(ledger: copy, today: today)
         return WhatIfResult(
             before: summary(for: month, asOf: day),
             after: simulated.summary(for: month, asOf: day),
@@ -97,24 +97,24 @@ extension BudgetEngine {
 // MARK: - No-spend streak
 
 public struct Streak: Hashable, Sendable {
+    /// Completed no-spend days in a row, up to yesterday.
     public let current: Int
     public let best: Int
+    /// Today is "in progress": it never breaks the streak until it ends.
+    public let todayHasOptionalSpending: Bool
 }
 
 extension BudgetEngine {
-    /// A day counts when it has no optional expenses (commitments, transport, jam'iyya
-    /// and debts do not break it). Today counts only once it has passed with no spending,
-    /// but an unbroken today does not reset the current streak.
+    /// A day is added after midnight if it ended with no optional expenses (commitments,
+    /// transport, jam'iyya and debts do not break it). Days before the app was installed
+    /// are not counted.
     public func noSpendStreak(upTo today: Day) -> Streak {
-        let start = ledger.work.countingStarts
-        guard start <= today else { return Streak(current: 0, best: 0) }
+        let start = ledger.installedOn ?? ledger.work.countingStarts
         var best = 0
         var run = 0
         for day in Day.range(start, today.adding(days: -1)) {
             if optionalSpending(on: day) == 0 { run += 1; best = max(best, run) } else { run = 0 }
         }
-        var current = run
-        if optionalSpending(on: today) > 0 { current = 0 }
-        return Streak(current: current, best: best)
+        return Streak(current: run, best: best, todayHasOptionalSpending: optionalSpending(on: today) > 0)
     }
 }
