@@ -1,0 +1,19 @@
+# Runs the BudgetEngine unit tests on a free GitHub macOS runner.
+# (Free and unlimited for public repositories.)
+name: BudgetEngine tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Swift version
+        run: swift --version
+      - name: Run unit tests
+        working-directory: Packages/BudgetEngine
+        run: swift test --parallel
